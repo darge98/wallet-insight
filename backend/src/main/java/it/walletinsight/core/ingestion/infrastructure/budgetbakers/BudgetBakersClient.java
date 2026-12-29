@@ -2,11 +2,11 @@ package it.walletinsight.core.ingestion.infrastructure.budgetbakers;
 
 import java.net.URI;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import it.walletinsight.core.ingestion.domain.RejectedCredentialsException;
@@ -18,8 +18,6 @@ import it.walletinsight.core.ingestion.infrastructure.budgetbakers.dto.CategoryD
 import it.walletinsight.core.ingestion.infrastructure.budgetbakers.dto.RecordDto;
 import it.walletinsight.core.ingestion.infrastructure.budgetbakers.dto.RecordsPageDto;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -45,14 +43,13 @@ import org.springframework.web.util.UriBuilder;
 @Component
 class BudgetBakersClient {
 
-    private static final Logger log = LoggerFactory.getLogger(BudgetBakersClient.class);
-
     /** Ogni movimento arriva anche in euro, al cambio del suo giorno: è la valuta dei totali. */
     private static final String CONVERT_TO = "EUR";
 
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final BudgetBakersProperties properties;
+    private final BudgetBakersPagination pagination;
 
     BudgetBakersClient(RestClient budgetBakersRestClient,
                        ObjectMapper budgetBakersObjectMapper,
@@ -60,6 +57,7 @@ class BudgetBakersClient {
         this.restClient = budgetBakersRestClient;
         this.objectMapper = budgetBakersObjectMapper;
         this.properties = properties;
+        this.pagination = new BudgetBakersPagination(properties.pageSize());
     }
 
     /**
@@ -76,73 +74,17 @@ class BudgetBakersClient {
      * senza che nulla lo segnali.
      */
     List<AccountDto> accounts(String token) {
-        List<AccountDto> all = new ArrayList<>();
-        int offset = 0;
-        while (true) {
-            AccountsPageDto page = accountsPage(token, offset);
-            all.addAll(page.accounts());
-            log.debug("Pagina conti da offset {}: {} conti, totale dichiarato {}",
-                    offset, page.accounts().size(), page.total());
-            if (!page.hasMore()) {
-                return all;
-            }
-            offset = advance(offset, page.nextOffset());
-        }
+        return pagination.readAll("accounts", offset -> {
+            String body = get(token, uri -> page(uri, "/v1/api/accounts", offset).build());
+            return decode(body, AccountsPageDto.class, "accounts", offset);
+        }, AccountDto::id);
     }
 
-    AccountsPageDto accountsPage(String token, int offset) {
-        String body = get(token, uriBuilder -> page(uriBuilder, "/v1/api/accounts", offset)
-                .build());
-        try {
-            return objectMapper.readValue(body, AccountsPageDto.class);
-        } catch (Exception e) {
-            throw new IllegalStateException("Risposta di /v1/api/accounts non interpretabile", e);
-        }
-    }
-
-    /**
-     * Tutte le categorie dell'utente, seguendo la paginazione.
-     *
-     * `limit` esplicito come altrove, e per lo stesso motivo: il valore
-     * predefinito e' basso e una parte delle categorie sparirebbe in silenzio.
-     * Le categorie misurate su un utente reale sono settanta, quindi una pagina
-     * sola con il `pageSize` configurato, ma il ciclo c'e' lo stesso.
-     */
     List<CategoryDto> categories(String token) {
-        List<CategoryDto> all = new ArrayList<>();
-        int offset = 0;
-        while (true) {
-            CategoriesPageDto page = categoriesPage(token, offset);
-            all.addAll(page.categories());
-            log.debug("Pagina categorie da offset {}: {} categorie, totale dichiarato {}",
-                    offset, page.categories().size(), page.total());
-            if (!page.hasMore()) {
-                return all;
-            }
-            offset = advance(offset, page.nextOffset());
-        }
-    }
-
-    CategoriesPageDto categoriesPage(String token, int offset) {
-        String body = get(token, uriBuilder -> page(uriBuilder, "/v1/api/categories", offset)
-                .build());
-        try {
-            CategoriesPageDto page = objectMapper.readValue(body, CategoriesPageDto.class);
-            if (page.categories() == null) {
-                // La forma della busta di questo endpoint non era documentata da nessuna
-                // parte: e' stata dedotta da quelle di /accounts e /records, che sono
-                // identiche fra loro. Se un giorno non combaciasse, il corpo nel
-                // messaggio e' l'unica cosa che permette di correggerla senza indovinare.
-                throw new IllegalStateException(
-                        "Nessun campo 'categories' nella risposta: " + truncated(body));
-            }
-            return page;
-        } catch (IllegalStateException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new IllegalStateException(
-                    "Risposta di /v1/api/categories non interpretabile: " + truncated(body), e);
-        }
+        return pagination.readAll("categories", offset -> {
+            String body = get(token, uri -> page(uri, "/v1/api/categories", offset).build());
+            return decode(body, CategoriesPageDto.class, "categories", offset);
+        }, CategoryDto::id);
     }
 
     /** Una pagina di un elenco, sempre con `limit` esplicito e col totale. */
@@ -154,23 +96,6 @@ class BudgetBakersClient {
                 .queryParam("withTotal", true);
     }
 
-    /** Una sorgente che non avanza farebbe girare il ciclo all'infinito. */
-    private static int advance(int offset, int nextOffset) {
-        if (nextOffset <= offset) {
-            throw new IllegalStateException(
-                    "Paginazione ferma: nextOffset %d non supera l'offset %d".formatted(nextOffset, offset));
-        }
-        return nextOffset;
-    }
-
-    /** Il corpo entra nei messaggi d'errore, e i messaggi finiscono nei log: non per intero. */
-    private static String truncated(String body) {
-        if (body == null) {
-            return "(vuota)";
-        }
-        return body.length() <= 500 ? body : body.substring(0, 500) + "...";
-    }
-
     /**
      * Tutti i movimenti nella finestra indicata, seguendo la paginazione.
      *
@@ -179,60 +104,37 @@ class BudgetBakersClient {
      * l'estremo ogni volta che si legge il chiamante.
      */
     List<RecordDto> recordsBetween(String token, LocalDate from, LocalDate toExclusive) {
-        List<RecordDto> all = new ArrayList<>();
-        int offset = 0;
-        while (true) {
-            RecordsPageDto page = recordsPage(token, from, toExclusive, offset);
-            requireRequestedWindow(page, from);
-            all.addAll(page.records());
-            log.debug("Pagina da offset {}: {} movimenti, totale dichiarato {}",
-                    offset, page.records().size(), page.total());
-            if (!page.hasMore()) {
-                return all;
-            }
-            offset = advance(offset, page.nextOffset());
-        }
+        var window = new RecordWindow(from, toExclusive);
+        return pagination.readAll("records", offset -> recordsPage(token, window, offset), RecordDto::id);
     }
 
-    /**
-     * La finestra letta deve essere quella chiesta: l'import cancella i movimenti in
-     * sospeso che non vi trova, e una finestra ristretta in silenzio dalla sorgente
-     * li farebbe sembrare spariti.
-     */
-    static void requireRequestedWindow(RecordsPageDto page, LocalDate from) {
-        if (page.appliedRecordDateFilters() == null) {
-            return;
-        }
-        for (String filter : page.appliedRecordDateFilters()) {
-            if (filter.startsWith("gte.") && filter.length() >= 14) {
-                LocalDate applied = LocalDate.parse(filter.substring(4, 14));
-                if (applied.isAfter(from)) {
-                    throw new IllegalStateException(
-                            "BudgetBakers ha ristretto la finestra: chiesto dal %s, applicato %s"
-                                    .formatted(from, filter));
-                }
-            }
-        }
-    }
-
-    RecordsPageDto recordsPage(String token, LocalDate from, LocalDate toExclusive, int offset) {
+    private RecordsPageDto recordsPage(String token, RecordWindow window, int offset) {
         String body = get(token, uriBuilder -> page(uriBuilder, "/v1/api/records", offset)
-                .queryParam("recordDate", "gte." + from)
-                .queryParam("recordDate", "lt." + toExclusive)
+                .queryParam("recordDate", "gte." + window.from())
+                .queryParam("recordDate", "lt." + window.toExclusive())
                 .queryParam("convertTo", CONVERT_TO)
                 .build());
-        try {
-            return objectMapper.readValue(body, RecordsPageDto.class);
-        } catch (Exception e) {
-            throw new IllegalStateException("Risposta di /v1/api/records non interpretabile", e);
+        var result = decode(body, RecordsPageDto.class, "records", offset);
+        window.validate(result, offset);
+        return result;
+    }
+
+    private <P> P decode(String body, Class<P> type, String endpoint, int offset) {
+        if (body != null) {
+            try {
+                P result = objectMapper.readValue(body, type);
+                if (result != null) {
+                    return result;
+                }
+            } catch (JsonProcessingException ignored) {
+                // Il messaggio di Jackson può contenere dati personali della risposta.
+            }
         }
+        throw BudgetBakersPagination.incoherent(endpoint, offset, "pagina assente o illeggibile");
     }
 
     /**
-     * Usa `exchange` e non `retrieve`: quest'ultimo applica sempre un gestore
-     * di errori predefinito che solleva su 4xx e 5xx, e il corpo della
-     * risposta - dove BudgetBakers spiega cosa non va - andrebbe perso.
-     *
+     * Gestiamo direttamente gli stati HTTP per tenere il corpo delle risposte di errore fuori dai log.
      * Rete giù e timeout escono come {@link ResourceAccessException}, il cui
      * messaggio porta l'URL con i filtri: diventano un errore che dice cosa è successo.
      */
@@ -242,7 +144,6 @@ class BudgetBakersClient {
                     .uri(uri)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                     .exchange((request, response) -> {
-                        String body = response.bodyTo(String.class);
                         if (response.getStatusCode().value() == HttpStatus.UNAUTHORIZED.value()) {
                             throw new RejectedCredentialsException(
                                     "BudgetBakers ha rifiutato il token: va sostituito con uno nuovo.");
@@ -252,8 +153,8 @@ class BudgetBakersClient {
                         }
                         if (!response.getStatusCode().is2xxSuccessful()) {
                             // Il dettaglio non cita il token: finisce nei log come tutto il resto.
-                            var dettaglio = new IllegalStateException("BudgetBakers ha risposto %s: %s"
-                                    .formatted(response.getStatusCode(), truncated(body)));
+                            var dettaglio = new IllegalStateException("BudgetBakers ha risposto %s"
+                                    .formatted(response.getStatusCode()));
                             if (response.getStatusCode().is5xxServerError()) {
                                 throw new SourceUnavailableException(
                                         "BudgetBakers ha un problema in questo momento: riprova più tardi.",
@@ -261,7 +162,7 @@ class BudgetBakersClient {
                             }
                             throw dettaglio;
                         }
-                        return body;
+                        return response.bodyTo(String.class);
                     });
         } catch (ResourceAccessException e) {
             throw new SourceUnavailableException(

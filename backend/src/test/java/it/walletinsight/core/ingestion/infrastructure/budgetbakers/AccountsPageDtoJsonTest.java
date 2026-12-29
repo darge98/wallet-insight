@@ -139,7 +139,7 @@ class AccountsPageDtoJsonTest {
         AccountsPageDto pagina = pagina();
 
         assertThat(pagina.accounts()).hasSize(4);
-        assertThat(pagina.hasMore()).isFalse();
+        assertThat(pagina.nextOffset()).isNull();
         assertThat(pagina.total()).isEqualTo(4);
     }
 

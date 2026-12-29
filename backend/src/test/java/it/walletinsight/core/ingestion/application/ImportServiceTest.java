@@ -41,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willThrow;
 
 /**
  * Il caso d'uso che chiamano l'onboarding, l'import a mano e le schedulazioni
@@ -347,17 +348,7 @@ class ImportServiceTest extends it.walletinsight.support.AbstractDatabaseTest {
 
     @Test
     void quandoLaBancaConfermaIlMovimentoInSospesoLasciaIlPostoAlConfermato() {
-        marta = utenteConConnessione();
-        LocalDate giorno = LocalDate.now().minusDays(3);
-        given(sorgente.source()).willReturn(IngestionSource.BUDGET_BAKERS);
-        given(sorgente.readAccounts(any())).willAnswer(i -> List.of(conto(
-                ((ImportConnection) i.getArgument(0)).userId(), "acc-1", "Credem")));
-        given(sorgente.readCategories(any())).willAnswer(i -> List.of(categoria("cat-1", "Ristoranti")));
-        given(sorgente.readMovements(any(), any(), any())).willAnswer(i -> new ImportedMovements(
-                giorno, LocalDate.now().plusDays(1),
-                List.of(inSospeso(primoConto(i.getArgument(1)), primaCategoria(i.getArgument(2)),
-                        "pending-1", giorno))));
-        service.importFor(marta);
+        LocalDate giorno = importaMovimentoInSospeso();
 
         willAnswer(i -> new ImportedMovements(
                 giorno, LocalDate.now().plusDays(1),
@@ -370,6 +361,44 @@ class ImportServiceTest extends it.walletinsight.support.AbstractDatabaseTest {
                 PageRequest.firstPage()).items()).extracting(Movement::externalId)
                 .containsExactly("confermato-1");
         assertThat(movimenti.movedByAccount(marta).values()).containsExactly(-999L);
+    }
+
+    @Test
+    void unaLetturaIncoerentePreservaIlSospesoIlSegnapostoELultimoControllo() {
+        LocalDate giorno = importaMovimentoInSospeso();
+        var prima = connections.listConnections(marta).getFirst();
+        assertThat(prima.lastRecordDate()).isEqualTo(giorno);
+        assertThat(prima.lastRunAt()).isNotNull();
+        willThrow(new SourceUnavailableException(
+                "Lettura incompleta", new IllegalStateException("records, offset 200: totale cambiato")))
+                .given(sorgente).readMovements(any(), any(), any());
+
+        assertThat(service.importFor(marta)).singleElement().satisfies(esito -> {
+            assertThat(esito.succeeded()).isFalse();
+            assertThat(esito.failure()).isEqualTo("Lettura incompleta");
+        });
+
+        var dopo = connections.listConnections(marta).getFirst();
+        assertThat(dopo.lastRecordDate()).isEqualTo(prima.lastRecordDate());
+        assertThat(dopo.lastRunAt()).isEqualTo(prima.lastRunAt());
+        assertThat(movimenti.listMovements(marta, MovementFilter.all(), MovementSort.NEWEST_FIRST,
+                PageRequest.firstPage()).items()).extracting(Movement::externalId)
+                .containsExactly("pending-1");
+    }
+
+    private LocalDate importaMovimentoInSospeso() {
+        marta = utenteConConnessione();
+        LocalDate giorno = LocalDate.now().minusDays(3);
+        given(sorgente.source()).willReturn(IngestionSource.BUDGET_BAKERS);
+        given(sorgente.readAccounts(any())).willAnswer(i -> List.of(conto(
+                ((ImportConnection) i.getArgument(0)).userId(), "acc-1", "Credem")));
+        given(sorgente.readCategories(any())).willAnswer(i -> List.of(categoria("cat-1", "Ristoranti")));
+        given(sorgente.readMovements(any(), any(), any())).willAnswer(i -> new ImportedMovements(
+                giorno, LocalDate.now().plusDays(1),
+                List.of(inSospeso(primoConto(i.getArgument(1)), primaCategoria(i.getArgument(2)),
+                        "pending-1", giorno))));
+        service.importFor(marta);
+        return giorno;
     }
 
     private void sorgenteVuota() {

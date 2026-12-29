@@ -15,9 +15,10 @@ public record AccountsPageDto(
         Integer limit,
         Integer offset,
         Integer nextOffset,
-        Integer total) {
+        Integer total) implements PageDto<AccountDto> {
 
-    public boolean hasMore() {
-        return nextOffset != null;
+    @Override
+    public List<AccountDto> items() {
+        return accounts;
     }
 }
