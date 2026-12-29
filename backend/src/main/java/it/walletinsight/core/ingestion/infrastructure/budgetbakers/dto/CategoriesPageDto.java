@@ -16,9 +16,10 @@ public record CategoriesPageDto(
         Integer limit,
         Integer offset,
         Integer nextOffset,
-        Integer total) {
+        Integer total) implements PageDto<CategoryDto> {
 
-    public boolean hasMore() {
-        return nextOffset != null;
+    @Override
+    public List<CategoryDto> items() {
+        return categories;
     }
 }

@@ -72,8 +72,8 @@ class RecordsPageDtoJsonTest {
         RecordsPageDto conAltre = objectMapper.readValue(PAGINA, RecordsPageDto.class);
         RecordsPageDto ultima = objectMapper.readValue(PAGINA.replace("\"nextOffset\": 200,", ""), RecordsPageDto.class);
 
-        assertThat(conAltre.hasMore()).isTrue();
-        assertThat(ultima.hasMore()).isFalse();
+        assertThat(conAltre.nextOffset()).isNotNull();
+        assertThat(ultima.nextOffset()).isNull();
     }
 
     @Test

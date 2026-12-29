@@ -229,8 +229,17 @@ disponibile che dice quanto aspettare (`Retry-After`), e non si ritenta. Gira su
 Dal secondo import la finestra parte dalla data più vecchia fra il segnaposto e oggi
 meno 3 mesi. I movimenti in sospeso che la sorgente non restituisce più — quando la banca
 conferma, BudgetBakers crea un record nuovo e toglie il vecchio — si cancellano nella
-stessa transazione del salvataggio, solo sui conti restituiti in quel giro; se la
-sorgente applica una finestra più stretta di quella chiesta, l'import fallisce.
+stessa transazione del salvataggio, solo sui conti restituiti in quel giro.
+
+Per conti, categorie e movimenti, ogni lettura verifica la continuità degli offset,
+l’unicità degli identificativi e la corrispondenza fra il totale dichiarato su tutte le
+pagine e il numero di elementi ricevuti. Il limite effettivo può essere inferiore a quello
+richiesto (per i conti abbiamo osservato 20 su 200). Ogni pagina di movimenti, anche
+vuota, deve dichiarare esattamente la finestra richiesta, dalla mezzanotte UTC iniziale
+inclusa a quella finale esclusa. Ogni movimento deve rientrarvi. Se una verifica fallisce,
+l’import si interrompe senza ritentare, riconciliare i sospesi o avanzare il segnaposto.
+Conti e categorie già sincronizzati restano aggiornati. Questi controlli non garantiscono
+che i dati alla sorgente siano rimasti immutati fra una pagina e l’altra.
 
 Un token scaduto o revocato (401 da BudgetBakers) diventa `RejectedCredentialsException`
 e resta segnato sulla connessione (`credentialsRejectedAt` nella risposta), così

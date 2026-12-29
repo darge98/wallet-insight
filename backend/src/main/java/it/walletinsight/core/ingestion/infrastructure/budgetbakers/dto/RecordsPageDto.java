@@ -20,9 +20,10 @@ public record RecordsPageDto(
         Integer offset,
         Integer nextOffset,
         Integer total,
-        List<String> appliedRecordDateFilters) {
+        List<String> appliedRecordDateFilters) implements PageDto<RecordDto> {
 
-    public boolean hasMore() {
-        return nextOffset != null;
+    @Override
+    public List<RecordDto> items() {
+        return records;
     }
 }
